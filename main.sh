@@ -13,6 +13,19 @@ fi
 # 加载配置
 source "$SCRIPT_DIR/config.sh"
 
+resolve_relative_path() {
+    local target_path="$1"
+    if [[ "$target_path" = /* ]]; then
+        echo "$target_path"
+    else
+        echo "$SCRIPT_DIR/$target_path"
+    fi
+}
+
+LOG_DIR="$(resolve_relative_path "$LOG_DIR")"
+LOG_FILE="$(resolve_relative_path "$LOG_FILE")"
+STATS_FILE="$(resolve_relative_path "$STATS_FILE")"
+
 # 颜色定义
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -22,8 +35,8 @@ NC='\033[0m'
 # 初始化日志
 init_logging() {
     mkdir -p "$LOG_DIR"
-    exec 1> >(tee -a "$LOG_FILE")
-    exec 2> >(tee -a "$LOG_FILE" >&2)
+    exec 1> >(tee "$LOG_FILE")
+    exec 2> >(tee "$LOG_FILE" >&2)
 }
 
 # 日志函数

@@ -11,7 +11,7 @@ GITEA_TOKEN=${GITEA_TOKEN:-"default-gitea-token"}
 
 # 工作目录配置
 WORK_DIR=${WORK_DIR:-"/tmp/github-mirror"}
-LOG_DIR=${LOG_DIR:-"$WORK_DIR/logs"}
+LOG_DIR=${LOG_DIR:-"./logs"}
 
 # 邮件配置
 ENABLE_MAIL=${ENABLE_MAIL:-"false"}
@@ -34,5 +34,5 @@ SKIP_REPOS=${SKIP_REPOS:-"archive,AutoApiSecret, \
                   songtianlun,songtianlun.github.io"}
 
 # 系统配置
-LOG_FILE="$LOG_DIR/mirror-$(date '+%Y%m%d-%H%M%S').log"
-STATS_FILE="$LOG_DIR/sync_stats-$(date '+%Y%m%d-%H%M%S').json"
+LOG_FILE=${LOG_FILE:-"$LOG_DIR/mirror.log"}
+STATS_FILE=${STATS_FILE:-"$LOG_DIR/sync_stats.json"}

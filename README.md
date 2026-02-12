@@ -162,6 +162,16 @@ bash -x main.sh
 - 建议先使用测试账号验证配置
 - 大型仓库同步可能需要较长时间
 
+## Logging Behavior (Latest-Only)
+
+- Recommended `.env` setting: `LOG_DIR=./logs`
+- Relative log paths are resolved against the script directory (`main.sh` location), so cron and manual runs write to the same place.
+- Default log/stat files are now fixed names:
+  - `LOG_FILE=$LOG_DIR/mirror.log`
+  - `STATS_FILE=$LOG_DIR/sync_stats.json`
+- Each run overwrites the previous log/stat file (latest run only, no file growth over time).
+- If you need historical archives, use external rotation/archiving (for example: `logrotate` or cron copy).
+
 ## License
 
 MIT License

@@ -3,6 +3,13 @@
 # 获取脚本所在目录的绝对路径
 SCRIPT_DIR=$(readlink -f $(dirname $0))
 
+ENV_FILE=${ENV_FILE:-"$SCRIPT_DIR/.env"}
+if [ -f "$ENV_FILE" ]; then
+    set -a
+    source "$ENV_FILE"
+    set +a
+fi
+
 # 加载配置
 source "$SCRIPT_DIR/config.sh"
 

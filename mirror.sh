@@ -10,6 +10,9 @@ WORK_DIR="$6"
 SKIP_REPOS="$7"
 STATS_FILE="$8"
 
+# Normalize URL to avoid accidental double slashes in API/git endpoints.
+GITEA_URL="${GITEA_URL%/}"
+
 # Initialize stats
 init_stats() {
     cat > "$STATS_FILE" << EOF
@@ -103,9 +106,28 @@ ensure_gitea_visibility() {
     local repo="$1"
     local repo_private="$2"
     local current_private
+    local repo_info
+    local repo_info_body
+    local repo_info_code
 
-    current_private="$(curl -s -H "Authorization: token $GITEA_TOKEN" \
-        "$GITEA_URL/api/v1/repos/$GITEA_USER/$repo" | jq -r '.private // empty')"
+    repo_info="$(curl -s -w $'\n%{http_code}' -H "Authorization: token $GITEA_TOKEN" \
+        "$GITEA_URL/api/v1/repos/$GITEA_USER/$repo")"
+    repo_info_body="${repo_info%$'\n'*}"
+    repo_info_code="${repo_info##*$'\n'}"
+
+    if [ "$repo_info_code" != "200" ]; then
+        echo "Failed to read repository metadata for $repo on Gitea. HTTP $repo_info_code"
+        echo "$repo_info_body"
+        return 1
+    fi
+
+    current_private="$(echo "$repo_info_body" | jq -r '
+        if (.private | type) == "boolean" then
+            (.private | tostring)
+        else
+            empty
+        end
+    ')"
 
     if [ -z "$current_private" ]; then
         echo "Failed to read current visibility for $repo on Gitea."
@@ -114,12 +136,20 @@ ensure_gitea_visibility() {
 
     if [ "$current_private" != "$repo_private" ]; then
         echo "Updating visibility for $repo to private=$repo_private on Gitea."
-        if ! curl -s -o /dev/null -f -X PATCH \
+        local patch_response
+        local patch_body
+        local patch_code
+        patch_response="$(curl -s -w $'\n%{http_code}' -X PATCH \
             -H "Authorization: token $GITEA_TOKEN" \
             -H "Content-Type: application/json" \
             -d "{\"private\":$repo_private}" \
-            "$GITEA_URL/api/v1/repos/$GITEA_USER/$repo"; then
+            "$GITEA_URL/api/v1/repos/$GITEA_USER/$repo")"
+        patch_body="${patch_response%$'\n'*}"
+        patch_code="${patch_response##*$'\n'}"
+        if [ "$patch_code" != "200" ]; then
             echo "Failed to update visibility for $repo on Gitea."
+            echo "HTTP $patch_code"
+            echo "$patch_body"
             return 1
         fi
     fi
@@ -132,33 +162,61 @@ sync_repository() {
     local repo="$1"
     local repo_private="$2"
     local success=true
+    local repo_status
+    local gitea_host
+    local gitea_push_url
 
     # Ensure repo exists in Gitea with the expected visibility.
-    if curl -s -o /dev/null -f -H "Authorization: token $GITEA_TOKEN" \
-        "$GITEA_URL/api/v1/repos/$GITEA_USER/$repo"; then
+    repo_status="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token $GITEA_TOKEN" \
+        "$GITEA_URL/api/v1/repos/$GITEA_USER/$repo")"
+
+    if [ "$repo_status" = "200" ]; then
         if ! ensure_gitea_visibility "$repo" "$repo_private"; then
             success=false
         fi
-    else
+    elif [ "$repo_status" = "404" ]; then
         echo "Create repository on Gitea: $repo (private=$repo_private)"
-        if ! curl -s -o /dev/null -f -X POST -H "Authorization: token $GITEA_TOKEN" \
+        local create_response
+        local create_body
+        local create_code
+        create_response="$(curl -s -w $'\n%{http_code}' -X POST -H "Authorization: token $GITEA_TOKEN" \
             -H "Content-Type: application/json" \
             -d "{\"name\":\"$repo\",\"private\":$repo_private}" \
-            "$GITEA_URL/api/v1/user/repos"; then
+            "$GITEA_URL/api/v1/user/repos")"
+        create_body="${create_response%$'\n'*}"
+        create_code="${create_response##*$'\n'}"
+
+        if [ "$create_code" = "201" ]; then
+            :
+        elif [ "$create_code" = "409" ]; then
+            echo "Repository $repo already exists on Gitea (HTTP 409), continue syncing."
+            if ! ensure_gitea_visibility "$repo" "$repo_private"; then
+                success=false
+            fi
+        else
             echo "Failed to create repository $repo on Gitea."
+            echo "HTTP $create_code"
+            echo "$create_body"
             success=false
         fi
+    else
+        echo "Failed to query repository $repo on Gitea. HTTP $repo_status"
+        success=false
     fi
+
+    gitea_host="${GITEA_URL#https://}"
+    gitea_host="${gitea_host#http://}"
+    gitea_push_url="https://$GITEA_USER:$GITEA_TOKEN@$gitea_host/$GITEA_USER/$repo.git"
 
     # Clone and push code.
     [ -d "$repo" ] && rm -rf "$repo"
-    if ! git clone --mirror "https://${GITHUB_TOKEN:+$GITHUB_TOKEN@}github.com/$GITHUB_USER/$repo.git" "$repo"; then
+    if ! GIT_TERMINAL_PROMPT=0 git clone --progress --mirror "https://${GITHUB_TOKEN:+$GITHUB_TOKEN@}github.com/$GITHUB_USER/$repo.git" "$repo"; then
         success=false
     else
         cd "$repo"
 
         # Try push --mirror first.
-        if ! git push --mirror "https://$GITEA_USER:$GITEA_TOKEN@${GITEA_URL#https://}/$GITEA_USER/$repo.git"; then
+        if ! git push --mirror "$gitea_push_url"; then
             echo "Mirror push failed. Falling back to branch/tag push..."
 
             # Fetch all branches.
@@ -167,13 +225,13 @@ sync_repository() {
             # Push branches one by one.
             git for-each-ref --format='%(refname:short)' refs/heads/ | while read branch; do
                 echo "Push branch: $branch"
-                if ! git push "https://$GITEA_USER:$GITEA_TOKEN@${GITEA_URL#https://}/$GITEA_USER/$repo.git" "$branch:$branch"; then
+                if ! git push "$gitea_push_url" "$branch:$branch"; then
                     success=false
                 fi
             done
 
             # Push all tags.
-            if ! git push "https://$GITEA_USER:$GITEA_TOKEN@${GITEA_URL#https://}/$GITEA_USER/$repo.git" --tags; then
+            if ! git push "$gitea_push_url" --tags; then
                 success=false
             fi
         fi
